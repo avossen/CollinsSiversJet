@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import random
 from array import array
+from pathlib import Path
 
 import ROOT
 
@@ -50,11 +51,21 @@ from collins_sivers_shared import (
     massless_energy_from_momentum,
     wrap_phi,
 )
+from cutflow_plots import CutStepSummary, write_cut_percentage_products
 
 
-def create_scalar_tree(tree_name: str, title: str, schema: dict[str, tuple[str, str]]) -> tuple[ROOT.TTree, dict[str, array]]:
+def create_scalar_tree(
+    tree_name: str,
+    title: str,
+    schema: dict[str, tuple[str, str]],
+    directory=None,
+) -> tuple[ROOT.TTree, dict[str, array]]:
     """Create a scalar-only ROOT tree backed by Python ``array`` buffers."""
+    if directory is not None:
+        directory.cd()
     tree = ROOT.TTree(tree_name, title)
+    if directory is not None and hasattr(tree, "SetDirectory"):
+        tree.SetDirectory(directory)
     buffers = {}
     for branch_name, (type_code, leaf_code) in schema.items():
         if type_code == "f":
@@ -179,6 +190,7 @@ def build_skim(
             "n_selected_jets": ("i", "I"),
             "n_selected_hadrons": ("i", "I"),
         },
+        directory=output_file,
     )
     precut_jet_tree, precut_jet_buffers = create_scalar_tree(
         SKIM_PRECUT_JET_TREE_NAME,
@@ -193,6 +205,7 @@ def build_skim(
             "jet_phi": ("f", "F"),
             "jet_energy": ("f", "F"),
         },
+        directory=output_file,
     )
     candidate_jet_tree, candidate_jet_buffers = create_scalar_tree(
         SKIM_CANDIDATE_JET_TREE_NAME,
@@ -206,6 +219,7 @@ def build_skim(
             "qt_y": ("f", "F"),
             "qt_mag": ("f", "F"),
         },
+        directory=output_file,
     )
     selected_jet_tree, selected_jet_buffers = create_scalar_tree(
         SKIM_SELECTED_JET_TREE_NAME,
@@ -261,6 +275,7 @@ def build_skim(
             "parton_jet_momentum_fraction": ("f", "F"),
             "n_selected_hadrons": ("i", "I"),
         },
+        directory=output_file,
     )
     hadron_tree, hadron_buffers = create_scalar_tree(
         SKIM_HADRON_TREE_NAME,
@@ -292,6 +307,7 @@ def build_skim(
             "truth_particle_jt": ("f", "F"),
             "truth_particle_pdg": ("i", "I"),
         },
+        directory=output_file,
     )
     training_jet_tree, training_jet_buffers = create_scalar_tree(
         SKIM_TRAINING_JET_TREE_NAME,
@@ -316,6 +332,7 @@ def build_skim(
             "parton_delta_r": ("f", "F"),
             "parton_jet_momentum_fraction": ("f", "F"),
         },
+        directory=training_file,
     )
     training_constituent_tree, training_constituent_buffers = create_scalar_tree(
         SKIM_TRAINING_CONSTITUENT_TREE_NAME,
@@ -334,6 +351,7 @@ def build_skim(
             "constituent_delta_phi": ("f", "F"),
             "constituent_delta_r": ("f", "F"),
         },
+        directory=training_file,
     )
     training_event_hadron_tree, training_event_hadron_buffers = create_scalar_tree(
         SKIM_TRAINING_EVENT_HADRON_TREE_NAME,
@@ -352,6 +370,7 @@ def build_skim(
             "hadron_delta_r": ("f", "F"),
             "is_jet_constituent": ("i", "I"),
         },
+        directory=training_file,
     )
 
     total_events = 0
@@ -361,6 +380,25 @@ def build_skim(
     event_count = 0
     global_jet_id = 0
     global_hadron_id = 0
+    event_cut_steps = [
+        CutStepSummary("Missing reco DIS"),
+        CutStepSummary("Outside x/Q2 bins"),
+        CutStepSummary("No reco electron"),
+    ]
+    jet_cut_steps = [
+        CutStepSummary("Jet E < 5"),
+        CutStepSummary("Jet pT range"),
+        CutStepSummary("|eta| > 2.5"),
+        CutStepSummary("Electron in jet"),
+        CutStepSummary("qT/pT > 0.3"),
+    ]
+    hadron_cut_steps = [
+        CutStepSummary("Zero momentum"),
+        CutStepSummary("DeltaR < 0.05"),
+        CutStepSummary("jT outside range"),
+        CutStepSummary("z outside range"),
+        CutStepSummary("Not pi/K/p"),
+    ]
 
     while reader.Next():
         total_events += 1
@@ -382,16 +420,21 @@ def build_skim(
             reco_y = -999.0
             reco_w = -999.0
 
+        event_cut_steps[0].input_count += 1
         if reco_x == -999.0 and reco_q2 == -999.0 and reco_y == -999.0 and reco_w == -999.0:
+            event_cut_steps[0].rejected_count += 1
             event_count += 1
             continue
 
+        event_cut_steps[1].input_count += 1
         x_bin, q2_bin = determine_kinematic_bins(reco_x, reco_q2)
         if x_bin == -1 or q2_bin == -1:
+            event_cut_steps[1].rejected_count += 1
             event_count += 1
             continue
 
         association_map = build_reco_to_sim_association_map(assoc_ch_sim_id, assoc_ch_rec_id)
+        event_cut_steps[2].input_count += 1
         reco_electron_index, reco_electron_momentum = find_reconstructed_electron(
             association_map,
             mc_part_gen_status,
@@ -401,6 +444,7 @@ def build_skim(
             reco_part_mom_z,
         )
         if reco_electron_index < 0 or reco_electron_momentum.Mag() == 0.0:
+            event_cut_steps[2].rejected_count += 1
             event_count += 1
             continue
 
@@ -459,13 +503,21 @@ def build_skim(
                 jet_energy=jet_energy,
             )
 
+            jet_cut_steps[0].input_count += 1
             if jet_energy < 5.0:
+                jet_cut_steps[0].rejected_count += 1
                 continue
+            jet_cut_steps[1].input_count += 1
             if jet_pt < 5.0 or jet_pt > 51.9:
+                jet_cut_steps[1].rejected_count += 1
                 continue
+            jet_cut_steps[2].input_count += 1
             if abs(jet_eta) > JET_ETA_CUT:
+                jet_cut_steps[2].rejected_count += 1
                 continue
+            jet_cut_steps[3].input_count += 1
             if jet_contains_electron(reco_electron_index, reco_parts_begin, reco_parts_end, reco_part_index, jet_index):
+                jet_cut_steps[3].rejected_count += 1
                 continue
 
             qt_vector = reco_jet_momentum.XYvector() + reco_electron_momentum.XYvector()
@@ -481,7 +533,9 @@ def build_skim(
                 qt_y=qt_vector.Y(),
                 qt_mag=qt_mag,
             )
+            jet_cut_steps[4].input_count += 1
             if jet_pt == 0.0 or qt_mag / jet_pt > 0.3:
+                jet_cut_steps[4].rejected_count += 1
                 continue
             qt_over_pt_e = qt_mag / reco_electron_pt if reco_electron_pt > 0.0 else -1.0
 
@@ -599,7 +653,9 @@ def build_skim(
                     reco_part_mom_y,
                     reco_part_mom_z,
                 )
+                hadron_cut_steps[0].input_count += 1
                 if reco_particle_momentum.Mag() <= 0.0:
+                    hadron_cut_steps[0].rejected_count += 1
                     continue
 
                 constituent_delta_eta, constituent_delta_phi = delta_eta_phi(reco_particle_momentum, reco_jet_momentum)
@@ -621,14 +677,20 @@ def build_skim(
                     constituent_delta_phi=constituent_delta_phi,
                     constituent_delta_r=delta_r(reco_particle_momentum, reco_jet_momentum),
                 )
+                hadron_cut_steps[1].input_count += 1
                 if delta_r(reco_jet_momentum, reco_particle_momentum) < 0.05:
+                    hadron_cut_steps[1].rejected_count += 1
                     continue
 
                 phi_h, particle_jt = calc_nls(reco_jet_momentum, reco_particle_momentum)
                 particle_z = reco_particle_momentum.Dot(reco_jet_momentum) / reco_jet_momentum.Mag2()
+                hadron_cut_steps[2].input_count += 1
                 if particle_jt < 0.05 or particle_jt > 4.5:
+                    hadron_cut_steps[2].rejected_count += 1
                     continue
+                hadron_cut_steps[3].input_count += 1
                 if particle_z < 0.1 or particle_z > 0.8:
+                    hadron_cut_steps[3].rejected_count += 1
                     continue
 
                 phi_c = wrap_phi(phi_s - phi_h)
@@ -637,6 +699,7 @@ def build_skim(
                 abs_pdg = abs(pdg)
                 charge = 1 if pdg > 0 else -1
 
+                hadron_cut_steps[4].input_count += 1
                 if abs_pdg == SPECIES_INFO["Pion"]["pdg"]:
                     species = "Pion"
                 elif abs_pdg == SPECIES_INFO["Kaon"]["pdg"]:
@@ -644,6 +707,7 @@ def build_skim(
                 elif abs_pdg == SPECIES_INFO["Proton"]["pdg"]:
                     species = "Proton"
                 else:
+                    hadron_cut_steps[4].rejected_count += 1
                     continue
 
                 truth_particle_index = association_map.get(part_index, -1)
@@ -842,6 +906,28 @@ def build_skim(
     selected_jet_tree.Write()
     hadron_tree.Write()
     create_download_coverage_hist(download_coverage_fraction).Write()
+    output_stem = Path(output)
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_eventCutPercentages.pdf")),
+        "skimEventCutPercentages",
+        "Skim event cut rejections",
+        event_cut_steps,
+    )
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_jetCutPercentages.pdf")),
+        "skimJetCutPercentages",
+        "Skim jet cut rejections",
+        jet_cut_steps,
+    )
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_hadronCutPercentages.pdf")),
+        "skimHadronCutPercentages",
+        "Skim hadron cut rejections",
+        hadron_cut_steps,
+    )
 
     training_file.cd()
     training_jet_tree.Write()

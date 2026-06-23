@@ -37,6 +37,7 @@ from collins_sivers_shared import (
     passes_analysis_kinematics,
     wrap_phi,
 )
+from cutflow_plots import CutStepSummary, write_cut_percentage_products
 from sivers_common import DEBUG_Q2_BINS, DEBUG_X_BINS, QT_OVER_PT_E_RANGES, STATES, THETA_DEBUG_BINS
 
 
@@ -76,6 +77,12 @@ JET_RESOLUTION_VARIABLES = {
     "jetPhiResolution": {"title": ";#phi^{reco} - #phi^{gen};", "nbins": 120, "low": -PI, "high": PI},
     "jetEnergyResolution": {"title": ";(E^{reco} - E^{gen}) / E^{gen};", "nbins": 120, "low": -1.5, "high": 1.5},
 }
+JET_DIFFERENCE_VARIABLES = {
+    "jetPtDifference": {"title": ";p_{T}^{reco} - p_{T}^{gen} [GeV];", "nbins": 160, "low": -40.0, "high": 40.0},
+    "jetEtaDifference": {"title": ";#eta^{reco} - #eta^{gen};", "nbins": 120, "low": -1.0, "high": 1.0},
+    "jetPhiDifference": {"title": ";#phi^{reco} - #phi^{gen};", "nbins": 120, "low": -PI, "high": PI},
+    "jetEnergyDifference": {"title": ";E^{reco} - E^{gen} [GeV];", "nbins": 160, "low": -80.0, "high": 80.0},
+}
 SIVERS_ANGLE_RESOLUTION_TITLE = ";#Delta#phi_{reco}(e, jet) - #Delta#phi_{truth}(e, jet);"
 COLLINS_ANGLE_RESOLUTION_TITLE = ";#phi_{C}^{reco} - #phi_{C}^{truth};"
 
@@ -102,6 +109,14 @@ def create_resolution_histogram_family(
             bins,
         )
     return histograms
+
+
+def create_difference_histograms(definitions: dict[str, dict[str, float]]) -> dict[str, ROOT.TH1D]:
+    """Allocate one-dimensional truth-minus-reco histograms."""
+    return {
+        name: ROOT.TH1D(name, config["title"], config["nbins"], config["low"], config["high"])
+        for name, config in definitions.items()
+    }
 
 
 def create_collins_qa_histograms() -> dict[str, ROOT.TObject]:
@@ -160,6 +175,18 @@ def create_collins_qa_histograms() -> dict[str, ROOT.TObject]:
     }
     for species in SPECIES_INFO:
         histograms.update(
+            create_difference_histograms(
+                {
+                    f"collinsAngleDifference{species}": {
+                        "title": COLLINS_ANGLE_RESOLUTION_TITLE,
+                        "nbins": 120,
+                        "low": -PI,
+                        "high": PI,
+                    }
+                }
+            )
+        )
+        histograms.update(
             create_resolution_histogram_family(
                 f"collinsAngleResolution{species}",
                 COLLINS_RESOLUTION_ANALYSIS_BINS,
@@ -197,6 +224,19 @@ def create_sivers_qa_histograms() -> dict[str, ROOT.TObject]:
             DEBUG_Q2_BINS,
         ),
     }
+    histograms.update(create_difference_histograms(JET_DIFFERENCE_VARIABLES))
+    histograms.update(
+        create_difference_histograms(
+            {
+                "siversAngleDifference": {
+                    "title": SIVERS_ANGLE_RESOLUTION_TITLE,
+                    "nbins": 120,
+                    "low": -PI,
+                    "high": PI,
+                }
+            }
+        )
+    )
     for prefix, config in JET_RESOLUTION_VARIABLES.items():
         histograms.update(
             create_resolution_histogram_family(
@@ -404,6 +444,12 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
     selected_events = 0
     selected_jets = 0
     selected_hadrons = {"Pion": 0, "Kaon": 0, "Proton": 0}
+    event_cut_steps = [
+        CutStepSummary("Fail y/W"),
+        CutStepSummary("Outside x/Q2 bins"),
+    ]
+    jet_cut_steps = [CutStepSummary("Parent event fails y/W")]
+    hadron_cut_steps = [CutStepSummary("Parent event fails y/W")]
 
     event_chain = build_chain(SKIM_EVENT_TREE_NAME, infile)
     print(f"DEBUG: selected event entries = {event_chain.GetEntries()}")
@@ -422,10 +468,14 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
         reco_q2 = read_scalar(reco_q2_value)
         reco_y = read_scalar(reco_y_value)
         reco_w = read_scalar(reco_w_value)
+        event_cut_steps[0].input_count += 1
         if not passes_analysis_kinematics(reco_y, reco_w):
+            event_cut_steps[0].rejected_count += 1
             continue
+        event_cut_steps[1].input_count += 1
         x_bin, q2_bin = determine_analysis_bin(reco_x, reco_q2)
         if x_bin == -1 or q2_bin == -1:
+            event_cut_steps[1].rejected_count += 1
             continue
 
         reco_electron_momentum = ROOT.TVector3(
@@ -520,7 +570,9 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
         reco_q2 = read_scalar(selected_reco_q2)
         reco_y = read_scalar(selected_reco_y)
         reco_w = read_scalar(selected_reco_w)
+        jet_cut_steps[0].input_count += 1
         if not passes_analysis_kinematics(reco_y, reco_w):
+            jet_cut_steps[0].rejected_count += 1
             continue
         selected_jets += 1
         jet_pt = read_scalar(selected_jet_pt)
@@ -588,6 +640,10 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
             jet_eta_resolution = jet_eta - matched_gen_eta
             jet_phi_resolution = wrap_phi(jet_phi - matched_gen_phi)
             jet_energy_resolution = (jet_energy - matched_gen_energy) / matched_gen_energy if matched_gen_energy > 0.0 else 0.0
+            sivers_qa["jetPtDifference"].Fill(jet_pt - matched_gen_pt)
+            sivers_qa["jetEtaDifference"].Fill(jet_eta_resolution)
+            sivers_qa["jetPhiDifference"].Fill(jet_phi_resolution)
+            sivers_qa["jetEnergyDifference"].Fill(jet_energy - matched_gen_energy)
             for observable, observable_value in jet_resolution_observables.items():
                 sivers_qa[f"jetPtResolution_{observable}"].Fill(jet_pt_resolution, observable_value)
                 sivers_qa[f"jetEtaResolution_{observable}"].Fill(jet_eta_resolution, observable_value)
@@ -597,6 +653,7 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
 
         if truth_delta_phi > -900.0:
             sivers_angle_resolution = wrap_phi(delta_phi - truth_delta_phi)
+            sivers_qa["siversAngleDifference"].Fill(sivers_angle_resolution)
             sivers_qa["siversAngleResolution_q2"].Fill(sivers_angle_resolution, reco_q2)
             sivers_qa["siversAngleResolution_x"].Fill(sivers_angle_resolution, reco_x)
             sivers_qa["siversAngleResolution_qt"].Fill(sivers_angle_resolution, qt_mag)
@@ -628,7 +685,9 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
         reco_q2 = read_scalar(hadron_reco_q2)
         reco_y = read_scalar(hadron_reco_y)
         reco_w = read_scalar(hadron_reco_w)
+        hadron_cut_steps[0].input_count += 1
         if not passes_analysis_kinematics(reco_y, reco_w):
+            hadron_cut_steps[0].rejected_count += 1
             continue
         phi_h = read_scalar(hadron_phi_h)
         phi_c = read_scalar(hadron_phi_c)
@@ -662,6 +721,7 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
         )
         if truth_phi_c > -900.0:
             collins_angle_resolution = wrap_phi(phi_c - truth_phi_c)
+            collins_qa[f"collinsAngleDifference{species}"].Fill(collins_angle_resolution)
             collins_qa[f"collinsAngleResolution{species}_q2"].Fill(collins_angle_resolution, reco_q2)
             collins_qa[f"collinsAngleResolution{species}_x"].Fill(collins_angle_resolution, reco_x)
             collins_qa[f"collinsAngleResolution{species}_z"].Fill(collins_angle_resolution, particle_z)
@@ -685,6 +745,28 @@ def run_analysis(infile: str, output: str, min_q2: int, max_events: int = 250000
         reco_electron_q2_hists,
         collins_yields,
         sivers_yields,
+    )
+    output_stem = Path(output)
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_eventCutPercentages.pdf")),
+        "analysisEventCutPercentages",
+        "Analysis event cut rejections",
+        event_cut_steps,
+    )
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_jetCutPercentages.pdf")),
+        "analysisJetCutPercentages",
+        "Analysis jet cut rejections",
+        jet_cut_steps,
+    )
+    write_cut_percentage_products(
+        output_file,
+        str(output_stem.with_name(f"{output_stem.stem}_hadronCutPercentages.pdf")),
+        "analysisHadronCutPercentages",
+        "Analysis hadron cut rejections",
+        hadron_cut_steps,
     )
     output_file.Close()
 

@@ -65,6 +65,12 @@ JET_RESOLUTION_VARIABLES = {
     "jetPhiResolution": {"title": ";#phi^{reco} - #phi^{gen};", "nbins": 120, "low": -PI, "high": PI},
     "jetEnergyResolution": {"title": ";(E^{reco} - E^{gen}) / E^{gen};", "nbins": 120, "low": -1.5, "high": 1.5},
 }
+JET_DIFFERENCE_VARIABLES = {
+    "jetPtDifference": {"title": ";p_{T}^{reco} - p_{T}^{gen} [GeV];", "nbins": 160, "low": -40.0, "high": 40.0},
+    "jetEtaDifference": {"title": ";#eta^{reco} - #eta^{gen};", "nbins": 120, "low": -1.0, "high": 1.0},
+    "jetPhiDifference": {"title": ";#phi^{reco} - #phi^{gen};", "nbins": 120, "low": -PI, "high": PI},
+    "jetEnergyDifference": {"title": ";E^{reco} - E^{gen} [GeV];", "nbins": 160, "low": -80.0, "high": 80.0},
+}
 
 
 def create_resolution_histogram_family(
@@ -91,6 +97,14 @@ def create_resolution_histogram_family(
     return histograms
 
 
+def create_difference_histograms(definitions: dict[str, dict[str, float]]) -> dict[str, ROOT.TH1D]:
+    """Allocate one-dimensional truth-minus-reco histograms."""
+    return {
+        name: ROOT.TH1D(name, config["title"], config["nbins"], config["low"], config["high"])
+        for name, config in definitions.items()
+    }
+
+
 def create_combined_histograms():
     """Allocate the histogram containers used by the weighted merge step."""
     collins_qa = {
@@ -110,6 +124,18 @@ def create_combined_histograms():
         "combinedRecoZ_proton": ROOT.TH1D("combinedRecoZ_proton", "", 100, 0.0, 1.0),
     }
     for species in SPECIES_INFO:
+        collins_qa.update(
+            create_difference_histograms(
+                {
+                    f"collinsAngleDifference{species}": {
+                        "title": ";#phi_{C}^{reco} - #phi_{C}^{truth};",
+                        "nbins": 120,
+                        "low": -PI,
+                        "high": PI,
+                    }
+                }
+            )
+        )
         collins_qa.update(
             create_resolution_histogram_family(
                 f"collinsAngleResolution{species}",
@@ -144,6 +170,19 @@ def create_combined_histograms():
             DEBUG_Q2_BINS,
         ),
     }
+    sivers_qa.update(create_difference_histograms(JET_DIFFERENCE_VARIABLES))
+    sivers_qa.update(
+        create_difference_histograms(
+            {
+                "siversAngleDifference": {
+                    "title": ";#Delta#phi_{reco}(e, jet) - #Delta#phi_{truth}(e, jet);",
+                    "nbins": 120,
+                    "low": -PI,
+                    "high": PI,
+                }
+            }
+        )
+    )
     for prefix, config in JET_RESOLUTION_VARIABLES.items():
         sivers_qa.update(
             create_resolution_histogram_family(

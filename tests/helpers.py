@@ -23,6 +23,7 @@ class FakeAxis:
         self.range_user = None
         self.limits = None
         self.ndivisions = None
+        self.labels = {}
 
     def SetRange(self, low: int, high: int) -> None:
         self.range = (low, high)
@@ -38,6 +39,9 @@ class FakeAxis:
 
     def SetNdivisions(self, value: int) -> None:
         self.ndivisions = value
+
+    def SetBinLabel(self, bin_index: int, label: str) -> None:
+        self.labels[bin_index] = label
 
     def __getattr__(self, name: str):
         if name.startswith("Set") or name.startswith("Center"):
@@ -65,6 +69,18 @@ class FakeTH1Base:
         self.integral_value = 0.0
         self.entries = 0.0
         self.scaled_by = None
+        self.stddev_value = 0.0
+        self.maximum_bin = 1
+        self.maximum_value = 0.0
+        self.bin_centers = {}
+        self.bin_widths = {}
+        self.fit_parameters = (0.0, 0.0, 0.0)
+        self.fit_status = 0
+        self.fit_calls = []
+        self.bin_contents = {}
+        self.bin_errors = {}
+        self.minimum = None
+        self.maximum = None
 
     @staticmethod
     def SetDefaultSumw2(*args, **kwargs) -> None:
@@ -97,6 +113,12 @@ class FakeTH1Base:
     def SetTitle(self, title: str) -> None:
         self.title = title
 
+    def GetName(self) -> str:
+        return self.name
+
+    def SetName(self, name: str) -> None:
+        self.name = name
+
     def GetXaxis(self) -> FakeAxis:
         return self.xaxis
 
@@ -105,6 +127,15 @@ class FakeTH1Base:
 
     def Integral(self) -> float:
         return self.integral_value
+
+    def SetBinContent(self, bin_index: int, value: float) -> None:
+        self.bin_contents[bin_index] = value
+
+    def GetBinContent(self, bin_index: int) -> float:
+        return self.bin_contents.get(bin_index, 0.0)
+
+    def SetBinError(self, bin_index: int, value: float) -> None:
+        self.bin_errors[bin_index] = value
 
     def Scale(self, factor: float) -> None:
         self.scaled_by = factor
@@ -115,6 +146,40 @@ class FakeTH1Base:
 
     def GetEntries(self) -> float:
         return self.entries
+
+    def GetStdDev(self) -> float:
+        return self.stddev_value
+
+    def GetMaximumBin(self) -> int:
+        return self.maximum_bin
+
+    def GetMaximum(self) -> float:
+        return self.maximum_value
+
+    def GetBinCenter(self, bin_index: int) -> float:
+        return self.bin_centers.get(bin_index, float(bin_index))
+
+    def GetBinWidth(self, bin_index: int) -> float:
+        return self.bin_widths.get(bin_index, 1.0)
+
+    def GetNbinsX(self) -> int:
+        if self.args:
+            first_arg = self.args[0]
+            if isinstance(first_arg, int):
+                return first_arg
+        return len(self.bin_contents)
+
+    def SetMinimum(self, value: float) -> None:
+        self.minimum = value
+
+    def SetMaximum(self, value: float) -> None:
+        self.maximum = value
+
+    def Fit(self, function, options: str = "", *args):
+        self.fit_calls.append((function, options, args))
+        if hasattr(function, "SetParameters"):
+            function.SetParameters(*self.fit_parameters)
+        return types.SimpleNamespace(Status=lambda: self.fit_status)
 
     def __getattr__(self, name: str):
         if name.startswith("Set"):
@@ -266,13 +331,19 @@ class FakeTLegend:
 class FakeTLatex:
     """Latex text stub."""
 
+    last_created = None
+
     def __init__(self) -> None:
         self.lines = []
+        FakeTLatex.last_created = self
 
     def SetNDC(self) -> None:
         return None
 
     def SetTextSize(self, *args) -> None:
+        return None
+
+    def SetTextAlign(self, *args) -> None:
         return None
 
     def DrawLatex(self, x_pos: float, y_pos: float, text: str) -> None:
@@ -365,6 +436,34 @@ class FakeTFile:
         )
 
 
+class FakeTF1:
+    """Minimal fitted-function stub."""
+
+    def __init__(self, name: str, formula: str, low: float, high: float) -> None:
+        self.name = name
+        self.formula = formula
+        self.range = (low, high)
+        self.parameters = [0.0, 0.0, 0.0]
+        self.line_color = None
+        self.line_width = None
+        self.draw_calls = []
+
+    def SetParameters(self, *parameters: float) -> None:
+        self.parameters = list(parameters)
+
+    def GetParameter(self, index: int) -> float:
+        return self.parameters[index]
+
+    def SetLineColor(self, color: int) -> None:
+        self.line_color = color
+
+    def SetLineWidth(self, width: int) -> None:
+        self.line_width = width
+
+    def Draw(self, option: str = "") -> None:
+        self.draw_calls.append(option)
+
+
 class FakeStyle:
     """ROOT style stub."""
 
@@ -393,6 +492,7 @@ def install_fake_root():
         TVector3=FakeTVector3,
         TTreeReaderArray=FakeReaderArrayFactory,
         TFile=FakeTFile,
+        TF1=FakeTF1,
     )
     sys.modules["ROOT"] = fake_root
     return fake_root
