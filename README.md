@@ -19,3 +19,11 @@ labels and reconstructed jet kinematics, `trainingJetConstituents` for
 per-constituent features inside each selected jet, and
 `trainingEventHadrons` for reconstructed charged hadrons in the full event
 stored relative to each selected jet with an `is_jet_constituent` flag.
+
+There is now a separate set-transformer classifier pipeline for predicting the
+initiating parton PDG from those training trees. Use
+`train_parton_set_transformer.py` for training,
+`predict_parton_set_transformer.py` for fresh-data inference, or the wrapper scripts
+`run_parton_classifier_training.sh` and `run_parton_classifier_slurm.sh`.
+Usage is documented in `README_parton_classifier.md`, and the detailed model
+layout is documented in `SET_TRANSFORMER_ARCHITECTURE.txt`.
