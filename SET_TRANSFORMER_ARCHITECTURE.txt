@@ -1,0 +1,178 @@
+Set-transformer architecture for initiating-parton PDG classification
+=====================================================================
+
+Goal
+----
+Predict `trainingJets.initiating_parton_pdg` for each selected jet using only
+reconstructed information from the training ROOT files.
+
+Training inputs
+---------------
+The pipeline reads one or more `q2_<min_q2>_training.root` files and joins the
+three training trees through `(event_id, jet_id)`:
+
+1. `trainingJets`
+   One row per selected jet.
+
+2. `trainingJetConstituents`
+   One row per reconstructed constituent inside the selected jet.
+
+3. `trainingEventHadrons`
+   One row per reconstructed charged hadron in the full event, stored relative
+   to the selected jet.
+
+Sample selection
+----------------
+Only jets with a matched initiating parton are used for supervision. Entries
+with `initiating_parton_pdg == 0` are excluded before the train/validation/test
+split because they represent unmatched jets rather than a physical target
+class.
+
+Excluded features
+-----------------
+The model excludes identifiers, labels, and simulation-only truth leakage.
+
+Identifiers excluded from training:
+- `event_id`
+- `jet_id`
+- `source_jet_index`
+- `initiating_parton_index`
+
+Truth-label or simulation-only quantities excluded from training:
+- `initiating_parton_pdg`
+- `initiating_parton_eta`
+- `initiating_parton_phi`
+- `initiating_parton_energy`
+- `parton_delta_eta`
+- `parton_delta_phi`
+- `parton_delta_energy`
+- `parton_delta_r`
+- `parton_jet_momentum_fraction`
+
+Branch feature construction
+---------------------------
+Branch 1: `trainingJets`
+- `x_bin`
+- `q2_bin`
+- `jet_eta`
+- `jet_energy`
+- `sin(jet_phi)`
+- `cos(jet_phi)`
+
+This branch is treated as a singleton set with one token per jet so that it
+still passes through the same set-transformer pattern as the other branches.
+
+Branch 2: `trainingJetConstituents`
+Categorical input:
+- `constituent_pdg` -> learned embedding
+
+Numeric input:
+- `constituent_eta`
+- `constituent_energy`
+- `constituent_energy_fraction`
+- `constituent_delta_eta`
+- `constituent_delta_r`
+- `sin(constituent_phi)`
+- `cos(constituent_phi)`
+- `sin(constituent_delta_phi)`
+- `cos(constituent_delta_phi)`
+
+Branch 3: `trainingEventHadrons`
+Categorical input:
+- `hadron_pdg` -> learned embedding
+
+Numeric input:
+- `hadron_eta`
+- `hadron_energy`
+- `hadron_delta_eta`
+- `hadron_delta_r`
+- `is_jet_constituent`
+- `sin(hadron_phi)`
+- `cos(hadron_phi)`
+- `sin(hadron_delta_phi)`
+- `cos(hadron_delta_phi)`
+
+Angle handling
+--------------
+Raw angular variables with 2pi wrap-around are converted to sine/cosine pairs.
+This avoids the discontinuity at `-pi <-> +pi` for `phi` and `delta_phi`.
+
+Normalization
+-------------
+Continuous features are standardized with mean and standard deviation computed
+only from the training split. The same statistics are then applied to the
+validation and test splits.
+
+PDG handling
+------------
+Per-item PDG codes are encoded with vocabularies built from the training split.
+Index 0 is reserved for unknown PDG values that appear only outside the
+training split.
+
+Per-branch encoder
+------------------
+Each branch uses the same block pattern:
+
+1. Input projection
+   Numeric features, optionally concatenated with the PDG embedding, are
+   projected into the shared model width.
+
+2. Set attention blocks (SAB)
+   A stack of self-attention blocks models interactions within the set.
+
+3. Pooling by multihead attention (PMA)
+   A learned seed token pools the variable-length set into one fixed-size
+   branch embedding.
+
+Fusion and classifier
+---------------------
+The pooled embeddings from the three branches are concatenated and passed
+through a fusion MLP:
+
+1. LayerNorm
+2. Linear(model_dim * 3 -> model_dim * 2)
+3. GELU
+4. Dropout
+5. Linear(model_dim * 2 -> num_classes)
+
+Training procedure
+------------------
+- Framework: PyTorch
+- Optimizer: Adam
+- Split: 70% train / 15% validation / 15% test
+- Split strategy: approximate stratification over `(initiating_parton_pdg,
+  min_q2)` to preserve both class and sample composition
+- Learning-rate schedule: ReduceLROnPlateau on validation loss
+- Early stopping: validation-loss patience
+
+Q2-dependent sample weighting
+-----------------------------
+Each jet inherits the same Q2-bin weight used by the statistical uncertainty
+analysis:
+
+  weight(min_q2) =
+    projected_lumi_fb /
+    (generated_lumi_fb(min_q2, beam_config) * download_coverage_fraction)
+
+The `download_coverage_fraction` is read from the one-bin metadata histogram
+stored in each training ROOT file. These weights are applied to:
+- the training loss
+- validation loss
+- test loss
+- logged accuracy
+- logged macro F1
+
+Outputs
+-------
+Each run directory contains:
+- `best_model.pt`
+- `preprocessing.json`
+- `run_metadata.json`
+- `metrics.json`
+- `tensorboard/`
+
+`run_metadata.json` records the feature definitions, label mapping, split
+counts, selected training files, limits, and model configuration used for the
+run. `preprocessing.json` stores the train-split normalization statistics and
+PDG vocabularies needed to preprocess fresh ROOT inputs identically at
+inference time.
